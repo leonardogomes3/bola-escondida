@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { buildHouse, ROOMS, SPAWN } from './casa.js';
 import { PICK } from './kit.js';
-import { DirectNet, ClaudeNet, inClaude, newCode } from './rede.js';
+import { DirectNet, ClaudeNet, inClaude, newCode } from './rede.js?v=2';
 
 const WINS = 3, COUNT = 5, HINT1 = 60, HINT2 = 120, REACH = 2.3, RADIUS = 0.24, BALL = 0.085;
 const EYE = 1.58, LOW = 0.72, SPEED = 3.3, COLORS = ['#ffb52e', '#2f8f8b'];
@@ -412,7 +412,16 @@ $('name').value = store.get('name') ?? '';
 $('sens').value = sens;
 $('sens').oninput = () => { sens = +$('sens').value; store.set('sens', sens); };
 $('create').onclick = () => connect(true, newCode());
-$('joinform').onsubmit = (e) => { e.preventDefault(); const c = $('code').value.trim().toLowerCase(); if (/^[a-z0-9]{5}$/.test(c)) connect(false, c); else $('code').focus(); };
+// O campo aceita o código ou o link inteiro.
+const readCode = (v) => (v.match(/#sala-([a-z0-9]{5})\b/i) ?? v.match(/^\s*([a-z0-9]{5})\s*$/i))?.[1].toLowerCase();
+$('joinform').onsubmit = (e) => {
+  e.preventDefault(); const c = readCode($('code').value);
+  if (c) return connect(false, c);
+  $('code').setCustomValidity('Cola aqui o link ou o código de 5 letras e números.'); $('code').reportValidity();
+};
+$('code').oninput = () => $('code').setCustomValidity('');
+// Colar o link de uma sala com o jogo já aberto não recarrega a página por si só.
+addEventListener('hashchange', () => { const c = readCode(location.hash); if (c && c !== net?.code) location.reload(); });
 $('solo').onclick = () => { role = 0; net = null; g = null; newGame(); lock(); };
 $('start').onclick = () => { newGame(); lock(); };
 $('again').onclick = () => { if (role === 0) { if (net.status === 'on') { newGame(); lock(); } } else { net.set({ rq: g.k }); $('again').disabled = true; $('again').textContent = 'À espera…'; lock(); } };

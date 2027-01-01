@@ -48,19 +48,27 @@ export class DirectNet extends Base {
     p.on('error', (e) => {
       if (this.closed) return;
       if (e.type === 'peer-unavailable') { // a sala ainda não existe ou o dono está a recarregar
-        if (this.status !== 'lost') this.setStatus('waiting', 'Não encontro essa sala. Vou continuar a tentar.');
+        if (this.status !== 'lost') this.setStatus('waiting', `Não encontro a sala ${this.code.toUpperCase()}. Confirma o código, e que quem a criou ainda a tem aberta. Vou continuar a tentar.`);
         this.#again();
       } else if (e.type === 'unavailable-id') { p.destroy(); setTimeout(() => !this.closed && this.#open(id), 2500); }
       else if (e.type === 'browser-incompatible') this.setStatus('error', 'Este browser não permite a ligação. Experimenta o Chrome ou o Edge.');
       else if (p.destroyed) setTimeout(() => !this.closed && this.#open(id), 2500);
     });
   }
-  #again() { clearTimeout(this.t); this.t = setTimeout(() => !this.closed && !this.c?.open && this.#dial(), 2500); }
+  #again(ms = 2500) { clearTimeout(this.t); this.t = setTimeout(() => !this.closed && !this.c?.open && this.#dial(), ms); }
   #dial() {
     if (this.closed || this.p.destroyed) return;
     if (this.p.disconnected) return this.#again();
-    this.#wire(this.p.connect(PREFIX + this.code, { reliable: true }));
-    this.#again();
+    this.pending?.close();
+    const c = (this.pending = this.p.connect(PREFIX + this.code, { reliable: true }));
+    this.#wire(c);
+    // Dá tempo às redes lentas: um novo pedido a meio estragava o anterior.
+    clearTimeout(this.t);
+    this.t = setTimeout(() => {
+      if (this.closed || this.c?.open) return;
+      if (this.status !== 'lost') this.setStatus('waiting', 'A sala existe, mas as duas redes não se estão a conseguir ligar. Vou continuar a tentar. Se não der, experimentem outra rede, por exemplo a internet do telemóvel.');
+      this.#dial();
+    }, 12000);
   }
   #wire(c) {
     c.on('open', () => {
