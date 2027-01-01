@@ -8,6 +8,7 @@ import { DirectNet, ClaudeNet, inClaude, newCode } from './rede.js?v=3';
 
 const WINS = 3, COUNT = 5, HINT1 = 60, HINT2 = 120, REACH = 2.3, RADIUS = 0.24, BALL = 0.085;
 const EYE = 1.58, LOW = 0.72, SPEED = 3.3, COLORS = ['#ffb52e', '#2f8f8b'];
+const VERSION = 5; // subir quando os dois precisam da mesma versão para jogar
 const TRICK_AT = 15, DARK = 8, LOCK = 6, FAKE = 12; // partidas: quando ficam disponíveis e quanto duram, em segundos
 const $ = (id) => document.getElementById(id);
 const store = { get(k) { try { return localStorage.getItem('bola-' + k); } catch { return null; } }, set(k, v) { try { localStorage.setItem('bola-' + k, v); } catch {} } };
@@ -139,7 +140,7 @@ function connect(asHost, code) {
   role = asHost ? 0 : 1;
   store.set('name', $('name').value.trim());
   net = inClaude() ? new ClaudeNet() : new DirectNet();
-  net.me.name = myName();
+  net.me.name = myName(); net.me.ver = VERSION;
   net.onstatus = onStatus; net.onpeer = onPeer;
   g = null; round = null; peerSession = null; used = [];
   if (asHost) {
@@ -161,7 +162,8 @@ function connect(asHost, code) {
 function refreshLobby(why) {
   const on = net?.status === 'on', other = names()[1 - role];
   $('start').hidden = !(on && role === 0); refreshTricks();
-  $('netnote').textContent = why || { waiting: role ? 'À procura da sala…' : 'À espera do outro jogador…', on: role ? `Ligado. ${other} começa o jogo.` : `${other} já entrou.`, lost: 'A ligação caiu. A tentar outra vez…', full: 'Esta sala já tem dois jogadores.' }[net?.status] || '';
+  const v = net?.peer?.ver ?? 0, old = on && net.peer?.name && v !== VERSION;
+  $('netnote').textContent = why || (old && (v < VERSION ? `${other} tem uma versão antiga do jogo, e as partidas podem falhar. Pede-lhe que faça Ctrl+F5.` : 'Tens uma versão antiga do jogo, e as partidas podem falhar. Faz Ctrl+F5.')) || { waiting: role ? 'À procura da sala…' : 'À espera do outro jogador…', on: role ? `Ligado. ${other} começa o jogo.` : `${other} já entrou.`, lost: 'A ligação caiu. A tentar outra vez…', full: 'Esta sala já tem dois jogadores.' }[net?.status] || '';
 }
 function onStatus(s, why) {
   refreshLobby(why);
@@ -271,6 +273,8 @@ function syncDoors() {
   for (const id in o.m) {
     const mv = movers[id], v = o.m[id];
     if (!mv || !Number.isFinite(v) || v <= (applied[id] ?? 0)) continue;
+    const l = locks[id], p = net.peer.p;
+    if (v % 2 && l?.by === role && now() < l.until && Array.isArray(p) && inside(mv, roomAt(p[0], p[1]))) toast(`${names()[1 - role]} abriu ${mv.name} por dentro.`);
     setOpen(mv, v);
     const w = mv.g.getWorldPosition(new THREE.Vector3()); sfx.move(Math.hypot(w.x - me.x, w.z - me.z));
   }
@@ -286,6 +290,11 @@ function toast(s = '', ms = 3500) { $('toast').textContent = s; clearTimeout(toa
 const tricksLeft = () => !net || !g?.pr ? 0 : (g.sc[1 - role] - g.sc[role] >= 2 ? 2 : 1) - played.l.length;
 // Uma porta trancada só impede o outro, e só do lado do corredor: quem está lá dentro sai sempre.
 const lockLeft = (mv) => { const l = locks[mv.id]; return l && l.by !== role && !mv.target && roomAt(me.x, me.z) === 'corredor' ? Math.max(0, Math.ceil((l.until - now()) / 1000)) : 0; };
+// A sala e a cozinha comunicam, por isso as duas ficam do lado de dentro da porta da cozinha.
+function inside(mv, room) {
+  const c = mv.collider, z = (c.z0 + c.z1) / 2, r = roomAt((c.x0 + c.x1) / 2, z < 5 ? z - 0.6 : z + 0.6);
+  return room === r || (r === 'cozinha' && room === 'sala');
+}
 function trick(i) {
   if (!active() || round?.ph !== 'play' || round.found !== null || !net || !g?.pr) return;
   const e = (now() - round.t0) / 1000, other = names()[1 - role], p = net.peer?.p;
@@ -300,8 +309,9 @@ function trick(i) {
   } else if (what === 'porta') {
     const mv = aim()?.mv;
     if (!mv?.door) return toast('Aponta para uma porta de uma divisão.', 2000);
+    if (inside(mv, his)) return toast(`${other} está lá dentro e consegue abri-la. Tranca-a quando estiver cá fora.`);
     if (mv.target) toggle(mv);
-    a = mv.id; locks[a] = { by: role, until: now() + LOCK * 1000 }; toast(`Trancaste ${mv.name}.`);
+    a = mv.id; locks[a] = { by: role, until: now() + LOCK * 1000 }; toast(`Trancaste ${mv.name}. ${other} não consegue entrar durante ${LOCK} segundos.`);
   } else {
     const list = Object.keys(ROOMS).filter((r) => r !== round.spot.room && r !== his);
     a = list[Math.floor(Math.random() * list.length)];
@@ -318,7 +328,10 @@ function syncTricks() {
   while (round.got < Math.min(2, j.l.length)) {
     const [what, a] = j.l[round.got++] ?? [];
     if (what === 'luz' && Object.hasOwn(ROOMS, a)) { darken(a); toast(`${who} apagou a luz ${ROOMS[a].em}!`); sfx.trick(); }
-    else if (what === 'porta' && movers[a]?.door) { locks[a] = { by: 1 - role, until: now() + LOCK * 1000 }; toast(`${who} trancou ${movers[a].name}!`); sfx.trick(); }
+    else if (what === 'porta' && movers[a]?.door) {
+      // Se a abri no mesmo instante em que foi trancada, ganha a tranca.
+      if (movers[a].target && roomAt(me.x, me.z) === 'corredor') toggle(movers[a]);
+      locks[a] = { by: 1 - role, until: now() + LOCK * 1000 }; toast(`${who} trancou ${movers[a].name}!`); sfx.trick(); }
     else if (what === 'pista' && Object.hasOwn(ROOMS, a)) round.fake = { room: a, until: 0 };
   }
 }
