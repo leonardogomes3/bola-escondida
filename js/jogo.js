@@ -3,10 +3,12 @@
 import * as THREE from 'three';
 import { buildHouse, ROOMS, SPAWN } from './casa.js';
 import { PICK } from './kit.js';
+import { prepareDark, setDark } from './escuro.js';
 import { DirectNet, ClaudeNet, inClaude, newCode } from './rede.js?v=3';
 
 const WINS = 3, COUNT = 5, HINT1 = 60, HINT2 = 120, REACH = 2.3, RADIUS = 0.24, BALL = 0.085;
 const EYE = 1.58, LOW = 0.72, SPEED = 3.3, COLORS = ['#ffb52e', '#2f8f8b'];
+const TRICK_AT = 15, DARK = 8, LOCK = 6, FAKE = 12; // partidas: quando ficam disponíveis e quanto duram, em segundos
 const $ = (id) => document.getElementById(id);
 const store = { get(k) { try { return localStorage.getItem('bola-' + k); } catch { return null; } }, set(k, v) { try { localStorage.setItem('bola-' + k, v); } catch {} } };
 const session = { get(k) { try { return JSON.parse(sessionStorage.getItem('bola-' + k)); } catch { return null; } }, set(k, v) { try { sessionStorage.setItem('bola-' + k, JSON.stringify(v)); } catch {} } };
@@ -75,6 +77,7 @@ function makeAvatar(color) {
   } };
 }
 const avatars = COLORS.map(makeAvatar);
+prepareDark(scene, ball);
 
 // ---------- sons ----------
 let ac;
@@ -94,6 +97,8 @@ const sfx = {
   tick: () => sound([[520, 0, 0.09]]), go: () => sound([[780, 0, 0.3]]),
   win: () => sound([[523, 0, 0.16], [659, 0.12, 0.16], [784, 0.24, 0.16], [1047, 0.36, 0.45]]),
   lose: () => sound([[392, 0, 0.2], [330, 0.18, 0.4]]), hint: () => sound([[660, 0, 0.15], [880, 0.14, 0.25]]),
+  trick: () => sound([[330, 0, 0.1], [247, 0.09, 0.1], [185, 0.18, 0.28]], 'square', 0.05),
+  stuck: () => sound([[150, 0, 0.05], [140, 0.08, 0.05], [150, 0.16, 0.06]], 'square', 0.06),
 };
 
 // ---------- estado ----------
@@ -111,6 +116,16 @@ const now = () => performance.now();
 function show(section) {
   for (const s of ['home', 'lobby', 'over', 'pause']) $(s).hidden = s !== section;
   $('keys').hidden = section === 'over';
+  // Quem criou a sala escolhe as partidas antes do primeiro jogo e antes de cada desforra.
+  if (section === 'over') $('over').insertBefore($('tricksopt'), $('again')); else if (section === 'lobby') $('lobby').insertBefore($('tricksopt'), $('start'));
+  refreshTricks();
+}
+const tricksOn = () => role === 0 ? $('trickson').checked : !!net?.peer?.pr;
+function refreshTricks() {
+  $('tricksopt').hidden = !net || (role === 1 && net.status !== 'on');
+  $('trickslabel').hidden = role !== 0; $('tricksguest').hidden = role === 0;
+  $('tricksguest').textContent = tricksOn() ? 'Partidas ativadas' : 'Partidas desativadas';
+  $('tricksinfo').hidden = !tricksOn();
 }
 function setMode(m) {
   mode = m;
@@ -131,6 +146,7 @@ function connect(asHost, code) {
     const old = session.get('host');
     if (old?.code === code && old.g) { g = old.g; }
     session.set('host', { code });
+    net.me.pr = $('trickson').checked;
   }
   net[asHost ? 'host' : 'join'](code);
   setMode('lobby'); show('lobby');
@@ -144,7 +160,7 @@ function connect(asHost, code) {
 }
 function refreshLobby(why) {
   const on = net?.status === 'on', other = names()[1 - role];
-  $('start').hidden = !(on && role === 0);
+  $('start').hidden = !(on && role === 0); refreshTricks();
   $('netnote').textContent = why || { waiting: role ? 'À procura da sala…' : 'À espera do outro jogador…', on: role ? `Ligado. ${other} começa o jogo.` : `${other} já entrou.`, lost: 'A ligação caiu. A tentar outra vez…', full: 'Esta sala já tem dois jogadores.' }[net?.status] || '';
 }
 function onStatus(s, why) {
@@ -157,7 +173,8 @@ function onPeer(p, patch) {
     const back = peerSession !== null; peerSession = p.s;
     if (role === 0 && g && (g.ph === 'play' || (!back && g.ph !== 'over'))) startRound(g.k + 1);
   }
-  if ('name' in patch) { refreshLobby(); drawScore(); }
+  if ('name' in patch) { refreshLobby(net.why); drawScore(); }
+  if ('pr' in patch) refreshTricks();
   if (role === 1 && p.g && typeof p.g === 'object') applyGame(p.g);
   if (role === 0 && p.rq && g?.ph === 'over' && p.rq === g.k) newGame();
 }
@@ -175,7 +192,7 @@ function leave() {
 }
 
 // ---------- rondas (só quem arbitra) ----------
-function newGame() { used = []; g = { k: g?.k ?? 0, sc: [0, 0] }; startRound(g.k + 1); }
+function newGame() { used = []; g = { k: g?.k ?? 0, sc: [0, 0], pr: !!net && $('trickson').checked }; startRound(g.k + 1); }
 function pickSpot() {
   const last = spots[used.at(-1)]?.room;
   const free = spots.filter((s) => !used.includes(s.id) && s.room !== last);
@@ -231,12 +248,13 @@ function applyGame(s) {
 }
 function resetHouse() {
   opened = { k: round?.k ?? 0, m: {} }; applied = {};
+  locks = {}; dark = []; played = { k: round?.k ?? 0, l: [] }; toast(); setDark(dark);
   for (const m of movers) { m.target = 0; kit.setMover(m, 0); if (m.collider) m.collider.off = false; }
   renderer.shadowMap.needsUpdate = true;
 }
 function beginRound(k, spot) {
-  round = { k, ph: 'play', spot, t0: now() + COUNT * 1000, found: null, hint: 0, beep: COUNT + 1 };
-  resetHouse(); net?.set({ o: opened });
+  round = { k, ph: 'play', spot, t0: now() + COUNT * 1000, found: null, hint: 0, beep: COUNT + 1, got: 0, fake: null };
+  resetHouse(); net?.set({ o: opened, j: played });
   spot.g.add(ball); ball.position.copy(spot.p);
   const s = SPAWN[role]; Object.assign(me, { x: s.x, z: s.z, yaw: s.yaw, pitch: 0, low: false, eye: EYE });
   $('hint').textContent = '';
@@ -246,7 +264,7 @@ function toggle(mv) {
   const v = Math.max(opened.m[mv.id] ?? 0, applied[mv.id] ?? 0) + 1;
   opened.m[mv.id] = v; net?.set({ o: opened }); setOpen(mv, v); sfx.move();
 }
-function setOpen(mv, v) { applied[mv.id] = v; mv.target = v % 2; if (mv.collider) mv.collider.off = !!mv.target; }
+function setOpen(mv, v) { applied[mv.id] = v; mv.target = v % 2; if (mv.collider) mv.collider.off = !!mv.target; if (mv.target) delete locks[mv.id]; }
 function syncDoors() {
   const o = net?.peer?.o;
   if (!o || !round || o.k !== round.k || typeof o.m !== 'object') return;
@@ -256,6 +274,72 @@ function syncDoors() {
     setOpen(mv, v);
     const w = mv.g.getWorldPosition(new THREE.Vector3()); sfx.move(Math.hypot(w.x - me.x, w.z - me.z));
   }
+}
+
+// ---------- partidas ----------
+// Cada um publica a lista das que fez nesta ronda; o outro aplica as que ainda não viu.
+let locks = {}, dark = [], played = { k: 0, l: [] }, toastT = 0;
+const TRICKS = ['luz', 'porta', 'pista'];
+const roomAt = (x, z) => Object.keys(ROOMS).find((r) => x >= ROOMS[r].x0 && x <= ROOMS[r].x1 && z >= ROOMS[r].z0 && z <= ROOMS[r].z1);
+function toast(s = '', ms = 3500) { $('toast').textContent = s; clearTimeout(toastT); if (s) toastT = setTimeout(() => ($('toast').textContent = ''), ms); }
+// Uma por ronda, ou duas para quem está a perder por duas rondas.
+const tricksLeft = () => !net || !g?.pr ? 0 : (g.sc[1 - role] - g.sc[role] >= 2 ? 2 : 1) - played.l.length;
+// Uma porta trancada só impede o outro, e só do lado do corredor: quem está lá dentro sai sempre.
+const lockLeft = (mv) => { const l = locks[mv.id]; return l && l.by !== role && !mv.target && roomAt(me.x, me.z) === 'corredor' ? Math.max(0, Math.ceil((l.until - now()) / 1000)) : 0; };
+function trick(i) {
+  if (!active() || round?.ph !== 'play' || round.found !== null || !net || !g?.pr) return;
+  const e = (now() - round.t0) / 1000, other = names()[1 - role], p = net.peer?.p;
+  if (tricksLeft() < 1) return toast('Já usaste a tua partida nesta ronda.', 2000);
+  if (e < TRICK_AT) return toast(`As partidas começam aos ${TRICK_AT} segundos.`, 2000);
+  if (net.status !== 'on' || !Array.isArray(p)) return;
+  const his = roomAt(p[0], p[1]), what = TRICKS[i];
+  let a;
+  if (what === 'luz') {
+    if (!his) return;
+    a = his; darken(a); toast(`Apagaste a luz ${ROOMS[a].em}.`);
+  } else if (what === 'porta') {
+    const mv = aim()?.mv;
+    if (!mv?.door) return toast('Aponta para uma porta de uma divisão.', 2000);
+    if (mv.target) toggle(mv);
+    a = mv.id; locks[a] = { by: role, until: now() + LOCK * 1000 }; toast(`Trancaste ${mv.name}.`);
+  } else {
+    const list = Object.keys(ROOMS).filter((r) => r !== round.spot.room && r !== his);
+    a = list[Math.floor(Math.random() * list.length)];
+    toast(e < HINT1 ? `Pista falsa pronta. ${other} recebe-a no lugar da próxima pista.` : `${other} recebeu uma pista falsa.`);
+  }
+  sfx.trick();
+  played = { k: round.k, l: [...played.l, [what, a]] }; net.set({ j: played });
+}
+function darken(room) { dark = dark.filter((d) => d.room !== room); dark.push({ ...ROOMS[room], room, a: 0, until: now() + DARK * 1000 }); }
+function syncTricks() {
+  const j = net?.peer?.j;
+  if (!j || !g?.pr || round?.ph !== 'play' || j.k !== round.k || !Array.isArray(j.l)) return;
+  const who = names()[1 - role];
+  while (round.got < Math.min(2, j.l.length)) {
+    const [what, a] = j.l[round.got++] ?? [];
+    if (what === 'luz' && Object.hasOwn(ROOMS, a)) { darken(a); toast(`${who} apagou a luz ${ROOMS[a].em}!`); sfx.trick(); }
+    else if (what === 'porta' && movers[a]?.door) { locks[a] = { by: 1 - role, until: now() + LOCK * 1000 }; toast(`${who} trancou ${movers[a].name}!`); sfx.trick(); }
+    else if (what === 'pista' && Object.hasOwn(ROOMS, a)) round.fake = { room: a, until: 0 };
+  }
+}
+// As pistas: a falsa é igual à verdadeira, e só passado um bocado se sabe quem a mandou.
+function hints(e) {
+  const real = e >= HINT2 ? 2 : e >= HINT1 ? 1 : 0, f = round.fake;
+  const say = (room, n) => { $('hint').textContent = n < 2 ? `Pista: a bola está ${ROOMS[room].em}.` : `Pista: está ${ROOMS[room].em}. ${round.spot.hint}`; sfx.hint(); };
+  if (f && real && !f.until) { f.until = now() + FAKE * 1000; round.hint = real; say(f.room, real); return; }
+  if (f?.until) {
+    if (now() < f.until) return;
+    round.fake = null; round.hint = 0; toast(`A última pista era falsa. Foi ${names()[1 - role]}!`, 5000);
+  }
+  if (round.hint < real) { round.hint = real; say(round.spot.room, real); }
+}
+function drawTricks(e) {
+  const on = !!net && !!g?.pr && round?.ph === 'play' && e >= 0;
+  $('tricks').hidden = !on; if (!on) return;
+  const left = tricksLeft(), wait = Math.ceil(TRICK_AT - e);
+  $('tricks').classList.toggle('off', left < 1 || wait > 0);
+  const s = left < 1 ? 'Partida usada' : wait > 0 ? `Partidas daqui a ${wait} s` : left > 1 ? 'Tens 2 partidas' : 'Tens 1 partida';
+  if ($('tricksleft').textContent !== s) $('tricksleft').textContent = s;
 }
 
 // ---------- ecrã ----------
@@ -300,6 +384,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Escape' && drag) return pause();
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'KeyC', 'KeyE', 'Space'].includes(e.code)) e.preventDefault();
   if (e.code === 'KeyE' && !e.repeat && active()) act();
+  const n = e.code.match(/^(?:Digit|Numpad)([123])$/)?.[1]; if (n && !e.repeat) trick(n - 1);
   keys.add(e.code);
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
@@ -315,7 +400,7 @@ function aim() {
 function act() {
   if (!active() || !round || round.ph !== 'play' || now() < round.t0) return;
   const a = aim();
-  if (a?.mv) toggle(a.mv);
+  if (a?.mv) { if (lockLeft(a.mv)) sfx.stuck(); else toggle(a.mv); }
   else if (a?.ball && round.found === null) { round.found = Math.round(now() - round.t0); net?.set({ c: { k: round.k, t: round.found } }); referee(); }
 }
 
@@ -353,7 +438,12 @@ function frame() {
   const w = innerWidth, h = innerHeight;
   if (canvas.width !== Math.floor(w * renderer.getPixelRatio()) || canvas.height !== Math.floor(h * renderer.getPixelRatio())) renderer.setSize(w, h, false);
   camera.aspect = w / h;
-  syncDoors();
+  syncDoors(); syncTricks();
+  if (dark.length) {
+    dark = dark.filter((d) => t < d.until || d.a > 0);
+    for (const d of dark) d.a = Math.max(0, Math.min(1, d.a + (t < d.until ? dt * 8 : -dt * 3)));
+    setDark(dark);
+  }
   let moving = false;
   for (const m of movers) if (m.k !== m.target) { kit.setMover(m, m.target ? Math.min(1, m.k + dt * 3.6) : Math.max(0, m.k - dt * 3.6)); moving = true; }
   if (moving) renderer.shadowMap.needsUpdate = true;
@@ -369,8 +459,7 @@ function frame() {
       } else {
         if (round.beep) { round.beep = 0; banner(); sfx.go(); }
         if (!active() && !document.body.classList.contains('paused')) banner('Clica no ecrã', 'O jogo já começou.'); else if ($('bigtitle').textContent === 'Clica no ecrã') banner();
-        if (round.hint < 1 && e >= HINT1) { round.hint = 1; $('hint').textContent = `Pista: a bola está ${ROOMS[round.spot.room].em}.`; sfx.hint(); }
-        if (round.hint < 2 && e >= HINT2) { round.hint = 2; $('hint').textContent = `Pista: está ${ROOMS[round.spot.room].em}. ${round.spot.hint}`; sfx.hint(); }
+        hints(e);
       }
       if (round.found === null) $('clock').textContent = clock(Math.max(0, e));
     }
@@ -378,7 +467,8 @@ function frame() {
       aimed = t;
       const a = active() && round?.ph === 'play' && t >= round.t0 ? aim() : null;
       $('cross').classList.toggle('on', !!a);
-      $('prompt').textContent = a?.ball ? 'Apanhar a bola!' : a?.mv ? `${a.mv.verbs[a.mv.target]} ${a.mv.name}` : '';
+      drawTricks(round ? (t - round.t0) / 1000 : -1);
+      $('prompt').textContent = a?.ball ? 'Apanhar a bola!' : a?.mv && lockLeft(a.mv) ? `Trancada, faltam ${lockLeft(a.mv)} s` : a?.mv ? `${a.mv.verbs[a.mv.target]} ${a.mv.name}` : '';
     }
     if (net && t - sent > 50) { sent = t; net.set({ p: [+me.x.toFixed(2), +me.z.toFixed(2), +me.yaw.toFixed(2), +me.eye.toFixed(2)] }); }
   } else {
@@ -411,7 +501,9 @@ setInterval(referee, 100); // fora do ciclo de desenho, para funcionar com o sep
 $('name').value = store.get('name') ?? '';
 $('sens').value = sens;
 $('sens').oninput = () => { sens = +$('sens').value; store.set('sens', sens); };
-$('create').onclick = () => connect(true, newCode());
+$('trickson').checked = store.get('partidas') !== '0';
+$('trickson').onchange = () => { store.set('partidas', $('trickson').checked ? '1' : '0'); net?.set({ pr: $('trickson').checked }); refreshTricks(); };
+$('create').onclick =() => connect(true, newCode());
 // O campo aceita o código ou o link inteiro.
 const readCode = (v) => (v.match(/#sala-([a-z0-9]{5})\b/i) ?? v.match(/^\s*([a-z0-9]{5})\s*$/i))?.[1].toLowerCase();
 $('joinform').onsubmit = (e) => {
@@ -451,4 +543,4 @@ else if (invited) { // convidado: falta só dizer o nome
 }
 $('load').remove();
 frame();
-window.jogo = { spots, movers, colliders, picks, kit, me, scene, camera, ball, free, get round() { return round; }, get g() { return g; }, get net() { return net; }, get mode() { return mode; }, act, aim, THREE, renderer, setDrag: (v) => (drag = v) };
+window.jogo = { spots, movers, colliders, picks, kit, me, scene, camera, ball, free, get round() { return round; }, get g() { return g; }, get net() { return net; }, get mode() { return mode; }, act, aim, get locks() { return locks; }, get dark() { return dark; }, THREE, renderer, setDrag: (v) => (drag = v) };

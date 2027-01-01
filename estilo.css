@@ -52,5 +52,15 @@ form button { flex: none; }
 #big strong { display: block; font-size: clamp(44px, 8vw, 92px); line-height: 1; font-weight: 700; }
 #big span { display: block; margin-top: 10px; font-size: 24px; font-weight: 500; }
 #warn { position: absolute; left: 50%; top: 84px; transform: translateX(-50%); background: var(--ink); border-radius: 14px; padding: 8px 16px; font-weight: 500; }
+#toast { position: absolute; left: 50%; top: 132px; transform: translateX(-50%); background: var(--pink); border-radius: 14px; padding: 8px 18px; font-weight: 600; font-size: 20px; max-width: 90vw; }
+#toast:empty { display: none; }
+#tricks { position: absolute; left: 20px; bottom: 24px; display: grid; gap: 6px; background: var(--paper); color: var(--ink); border-radius: 18px; padding: 12px 18px 12px 14px; font-weight: 500; }
+#tricks.off span { opacity: .45; }
+kbd { display: inline-grid; place-items: center; width: 26px; height: 26px; margin-right: 6px; border-radius: 8px; background: var(--ink); color: #fff; font: inherit; font-weight: 600; font-size: 15px; }
+#tricksopt { margin: 12px 0; padding: 12px 14px; border-radius: 16px; background: #1b2a4a0f; }
+#tricksopt label { display: flex; align-items: center; gap: 10px; margin: 0; font-weight: 600; cursor: pointer; }
+#tricksopt input { width: 22px; height: 22px; min-height: 0; margin: 0; flex: none; accent-color: var(--pink); }
+#tricksopt p { margin: 6px 0 0; font-size: 15px; }
+@media (max-width: 900px) { #hint { bottom: 190px; } }
 @media (max-height: 640px) { #panel { padding: 18px 24px; } h1 { font-size: 34px; } #keys { margin-top: 8px; padding-top: 8px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
