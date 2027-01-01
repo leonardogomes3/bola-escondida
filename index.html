@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<title>Onde está a bola?</title>
+<meta name="claude:search" content="Jogo 3D para dois, no computador. Cada jogador anda pela mesma casa, abre gavetas, armários e portas, e ganha a ronda quem encontrar primeiro a bola cor-de-rosa. Uma casa colorida na primeira pessoa, género hide and seek ou caça ao objeto escondido.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23ff2e7e'/%3E%3Cpath d='M1 13h30v6H1z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="estilo.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"}}</script>
+</head>
+<body class="menu">
+<canvas id="c"></canvas>
+
+<main id="panel">
+  <h1>Onde está a bola?</h1>
+
+  <section id="home">
+    <p>Há uma bola escondida na casa. Procuram os dois ao mesmo tempo, e quem lhe clicar primeiro ganha a ronda. Três rondas ganham o jogo.</p>
+    <label for="name">O teu nome</label>
+    <input id="name" maxlength="16" autocomplete="off" placeholder="Como te chamas?">
+    <button class="main" id="create">Criar sala</button>
+    <div id="open"></div>
+    <form id="joinform"><input id="code" maxlength="5" autocomplete="off" aria-label="Código da sala" placeholder="Código da sala"><button>Entrar</button></form>
+    <button class="text" id="solo">Treinar sozinho</button>
+  </section>
+
+  <section id="lobby" hidden>
+    <p id="lobbytext"></p>
+    <div id="invite">
+      <output id="bigcode"></output>
+      <button id="copy">Copiar link</button>
+    </div>
+    <p id="netnote" role="status"></p>
+    <button class="main" id="start" hidden>Começar</button>
+    <button class="text leave">Sair da sala</button>
+  </section>
+
+  <section id="over" hidden>
+    <h2 id="overtitle"></h2>
+    <p id="overtext"></p>
+    <button class="main" id="again">Desforra</button>
+    <button class="text leave">Sair</button>
+  </section>
+
+  <section id="pause" hidden>
+    <h2>Em pausa</h2>
+    <p>O outro jogador continua a procurar.</p>
+    <label for="sens">Sensibilidade do rato</label>
+    <input id="sens" type="range" min="0.3" max="2.5" step="0.1" value="1">
+    <button class="main" id="resume">Voltar ao jogo</button>
+    <button id="skip">Saltar esta ronda</button>
+    <button class="text leave">Sair do jogo</button>
+  </section>
+
+  <dl id="keys"><div><dt>W A S D</dt><dd>andar</dd></div><div><dt>Rato</dt><dd>olhar</dd></div><div><dt>Clique</dt><dd>abrir ou apanhar</dd></div><div><dt>Shift</dt><dd>agachar</dd></div></dl>
+</main>
+
+<div id="hud" aria-live="off">
+  <div id="score"><span id="n0"></span><b id="p0"></b><time id="clock">0:00</time><b id="p1"></b><span id="n1"></span></div>
+  <div id="cross"></div>
+  <div id="prompt"></div>
+  <div id="hint"></div>
+  <div id="big"><strong id="bigtitle"></strong><span id="bigtext"></span></div>
+  <div id="warn"></div>
+</div>
+<p id="load">A arrumar a casa…</p>
+<script type="module" src="js/jogo.js"></script>
+</body>
+</html>
