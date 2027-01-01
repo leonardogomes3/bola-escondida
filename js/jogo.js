@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { buildHouse, ROOMS, SPAWN } from './casa.js';
 import { PICK } from './kit.js';
-import { DirectNet, ClaudeNet, inClaude, newCode } from './rede.js?v=2';
+import { DirectNet, ClaudeNet, inClaude, newCode } from './rede.js?v=3';
 
 const WINS = 3, COUNT = 5, HINT1 = 60, HINT2 = 120, REACH = 2.3, RADIUS = 0.24, BALL = 0.085;
 const EYE = 1.58, LOW = 0.72, SPEED = 3.3, COLORS = ['#ffb52e', '#2f8f8b'];
@@ -195,7 +195,7 @@ function referee() {
     const mine = round?.found ?? null, c = net?.peer?.c, his = c && c.k === g.k && Number.isFinite(c.t) ? c.t : null;
     if (mine === null && his === null) return;
     // Espera um instante: o outro pode ter clicado antes e a mensagem ainda vir a caminho.
-    if (net && (mine === null || his === null)) { claimAt ||= now(); if (now() - claimAt < 450) return; }
+    if (net && (mine === null || his === null)) { claimAt ||= now(); if (now() - claimAt < (net.slow ? 1000 : 450)) return; }
     endRound(his === null || (mine !== null && mine <= his) ? 0 : 1, Math.min(mine ?? Infinity, his ?? Infinity));
   } else if (g.ph === 'end') {
     nextAt ||= now() + 6000;
