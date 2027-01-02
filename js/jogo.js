@@ -4,11 +4,13 @@ import * as THREE from 'three';
 import { buildHouse, ROOMS, SPAWN } from './casa.js';
 import { PICK } from './kit.js';
 import { prepareDark, setDark } from './escuro.js';
+import { makeHider } from './esconder.js';
 import { DirectNet, ClaudeNet, inClaude, newCode } from './rede.js?v=3';
 
 const WINS = 3, COUNT = 5, HINT1 = 60, HINT2 = 120, REACH = 2.3, RADIUS = 0.24, BALL = 0.085;
 const EYE = 1.58, LOW = 0.72, SPEED = 3.3, COLORS = ['#ffb52e', '#2f8f8b'];
-const VERSION = 5; // subir quando os dois precisam da mesma versão para jogar
+const VERSION = 6; // subir quando os dois precisam da mesma versão para jogar
+const HIDE = 45; // segundos para esconder a bola, no modo em que cada um esconde a sua
 const TRICK_AT = 15, DARK = 8, LOCK = 6, FAKE = 12; // partidas: quando ficam disponíveis e quanto duram, em segundos
 const $ = (id) => document.getElementById(id);
 const store = { get(k) { try { return localStorage.getItem('bola-' + k); } catch { return null; } }, set(k, v) { try { localStorage.setItem('bola-' + k, v); } catch {} } };
@@ -53,6 +55,10 @@ const ball = (() => {
   return m;
 })();
 const targets = [...picks, ball.userData.pick];
+// Sombra da bola no sítio para onde se aponta, ao esconder
+const ghost = new THREE.Mesh(ball.geometry, new THREE.MeshBasicMaterial({ color: '#ff2e7e', transparent: true, opacity: 0.55 }));
+ghost.visible = false; scene.add(ghost);
+const hider = makeHider({ scene, house, camera, reach: REACH, R: BALL });
 
 // O outro jogador
 function makeAvatar(color) {
@@ -99,6 +105,7 @@ const sfx = {
   win: () => sound([[523, 0, 0.16], [659, 0.12, 0.16], [784, 0.24, 0.16], [1047, 0.36, 0.45]]),
   lose: () => sound([[392, 0, 0.2], [330, 0.18, 0.4]]), hint: () => sound([[660, 0, 0.15], [880, 0.14, 0.25]]),
   trick: () => sound([[330, 0, 0.1], [247, 0.09, 0.1], [185, 0.18, 0.28]], 'square', 0.05),
+  place: () => sound([[420, 0, 0.08], [300, 0.07, 0.14]]),
   stuck: () => sound([[150, 0, 0.05], [140, 0.08, 0.05], [150, 0.16, 0.06]], 'square', 0.06),
 };
 
@@ -117,16 +124,22 @@ const now = () => performance.now();
 function show(section) {
   for (const s of ['home', 'lobby', 'over', 'pause']) $(s).hidden = s !== section;
   $('keys').hidden = section === 'over';
-  // Quem criou a sala escolhe as partidas antes do primeiro jogo e antes de cada desforra.
-  if (section === 'over') $('over').insertBefore($('tricksopt'), $('again')); else if (section === 'lobby') $('lobby').insertBefore($('tricksopt'), $('start'));
+  // Quem criou a sala escolhe o modo e as partidas antes do primeiro jogo e antes de cada desforra.
+  if (section === 'over') $('over').insertBefore($('opts'), $('again')); else if (section === 'lobby') $('lobby').insertBefore($('opts'), $('start'));
   refreshTricks();
 }
 const tricksOn = () => role === 0 ? $('trickson').checked : !!net?.peer?.pr;
+const modeOn = () => role === 0 ? ($('mode-c').checked ? 'c' : 'e') : net?.peer?.md === 'c' ? 'c' : 'e';
 function refreshTricks() {
-  $('tricksopt').hidden = !net || (role === 1 && net.status !== 'on');
+  const md = modeOn();
+  $('modes').hidden = role !== 0; $('modeguest').hidden = role === 0;
+  $('modeguest').textContent = md === 'c' ? 'Modo: corrida' : 'Modo: esconder';
+  $('modeinfo').textContent = md === 'c' ? 'A bola aparece num sítio à sorte e procuram os dois a mesma.' : `Cada um esconde uma bola em ${HIDE} segundos. Depois procuram os dois ao mesmo tempo a bola do outro.`;
+  $('opts').hidden = !net || (role === 1 && net.status !== 'on');
   $('trickslabel').hidden = role !== 0; $('tricksguest').hidden = role === 0;
   $('tricksguest').textContent = tricksOn() ? 'Partidas ativadas' : 'Partidas desativadas';
   $('tricksinfo').hidden = !tricksOn();
+  $('tricksinfo').textContent = `${md === 'c' ? 'Apagar a luz, trancar uma porta ou mandar uma pista falsa. Cada um tem uma por ronda, com as teclas 1, 2 e 3.' : 'Apagar a luz ou trancar uma porta. Cada um tem uma por ronda, com as teclas 1 e 2.'}`;
 }
 function setMode(m) {
   mode = m;
@@ -147,7 +160,7 @@ function connect(asHost, code) {
     const old = session.get('host');
     if (old?.code === code && old.g) { g = old.g; }
     session.set('host', { code });
-    net.me.pr = $('trickson').checked;
+    net.me.pr = tricksOn(); net.me.md = modeOn();
   }
   net[asHost ? 'host' : 'join'](code);
   setMode('lobby'); show('lobby');
@@ -161,9 +174,9 @@ function connect(asHost, code) {
 }
 function refreshLobby(why) {
   const on = net?.status === 'on', other = names()[1 - role];
-  $('start').hidden = !(on && role === 0); refreshTricks();
   const v = net?.peer?.ver ?? 0, old = on && net.peer?.name && v !== VERSION;
-  $('netnote').textContent = why || (old && (v < VERSION ? `${other} tem uma versão antiga do jogo, e as partidas podem falhar. Pede-lhe que faça Ctrl+F5.` : 'Tens uma versão antiga do jogo, e as partidas podem falhar. Faz Ctrl+F5.')) || { waiting: role ? 'À procura da sala…' : 'À espera do outro jogador…', on: role ? `Ligado. ${other} começa o jogo.` : `${other} já entrou.`, lost: 'A ligação caiu. A tentar outra vez…', full: 'Esta sala já tem dois jogadores.' }[net?.status] || '';
+  $('start').hidden = !(on && role === 0) || old; refreshTricks();
+  $('netnote').textContent = why || (old && (v < VERSION ? `${other} tem uma versão antiga do jogo. Pede-lhe que faça Ctrl+F5.` : 'Tens uma versão antiga do jogo. Faz Ctrl+F5.')) || { waiting: role ? 'À procura da sala…' : 'À espera do outro jogador…', on: role ? `Ligado. ${other} começa o jogo.` : `${other} já entrou.`, lost: 'A ligação caiu. A tentar outra vez…', full: 'Esta sala já tem dois jogadores.' }[net?.status] || '';
 }
 function onStatus(s, why) {
   refreshLobby(why);
@@ -173,10 +186,10 @@ function onStatus(s, why) {
 function onPeer(p, patch) {
   if (p.s !== peerSession) { // entrou agora, ou recarregou a página
     const back = peerSession !== null; peerSession = p.s;
-    if (role === 0 && g && (g.ph === 'play' || (!back && g.ph !== 'over'))) startRound(g.k + 1);
+    if (role === 0 && g && (g.ph === 'play' || g.ph === 'hide' || (!back && g.ph !== 'over'))) startRound(g.k + 1);
   }
   if ('name' in patch) { refreshLobby(net.why); drawScore(); }
-  if ('pr' in patch) refreshTricks();
+  if ('pr' in patch || 'md' in patch) refreshTricks();
   if (role === 1 && p.g && typeof p.g === 'object') applyGame(p.g);
   if (role === 0 && p.rq && g?.ph === 'over' && p.rq === g.k) newGame();
 }
@@ -186,7 +199,7 @@ function publish() {
   applyGame(g);
 }
 function leave() {
-  net?.leave(); net = null; g = null; round = null; ball.removeFromParent();
+  net?.leave(); net = null; g = null; round = null; ball.removeFromParent(); ghost.visible = false;
   session.set('host', null);
   avatars.forEach((a) => (a.g.visible = false));
   try { history.replaceState(null, '', location.pathname + location.search); } catch {}
@@ -194,7 +207,7 @@ function leave() {
 }
 
 // ---------- rondas (só quem arbitra) ----------
-function newGame() { used = []; g = { k: g?.k ?? 0, sc: [0, 0], pr: !!net && $('trickson').checked }; startRound(g.k + 1); }
+function newGame() { used = []; g = { k: g?.k ?? 0, sc: [0, 0], pr: !!net && tricksOn(), md: net ? modeOn() : 'c' }; startRound(g.k + 1); }
 function pickSpot() {
   const last = spots[used.at(-1)]?.room;
   const free = spots.filter((s) => !used.includes(s.id) && s.room !== last);
@@ -203,14 +216,28 @@ function pickSpot() {
   used.push(s.id); if (used.length > spots.length / 2) used.shift();
   return s.id;
 }
-function startRound(k) { claimAt = 0; g = { ...g, k, ph: 'play', spot: pickSpot(), win: null, t: 0 }; publish(); }
+function startRound(k) {
+  claimAt = 0;
+  if (g.md === 'e') { g = { ...g, k, ph: 'hide', balls: null, win: null, t: 0 }; return publish(); }
+  g = { ...g, k, ph: 'play', spot: pickSpot(), win: null, t: 0 }; publish();
+}
+// Acabou o tempo de esconder, ou já estão os dois prontos. Quem não escondeu fica com um sítio à sorte.
+function startSearch(a, b) {
+  claimAt = 0;
+  const ok = (x) => hider.valid(x) ? x : { s: pickSpot(), auto: 1 };
+  g = { ...g, ph: 'play', balls: [ok(a), ok(b)] }; publish();
+}
 function endRound(win, t) {
   const sc = [...g.sc]; if (win !== null) sc[win]++;
   g = { ...g, ph: 'end', win, t, sc }; nextAt = now() + 6000; publish();
 }
 function referee() {
   if (!g || role !== 0 || mode === 'home') return;
-  if (g.ph === 'play') {
+  if (g.ph === 'hide') {
+    if (round?.ph !== 'hide' || net?.status !== 'on') return;
+    const h = net.peer?.h, his = h?.k === g.k ? h : null;
+    if ((round.ready && his?.ok) || now() > round.t0 + HIDE * 1000 + (net.slow ? 1500 : 800)) startSearch(round.mine, his?.b);
+  } else if (g.ph === 'play') {
     const mine = round?.found ?? null, c = net?.peer?.c, his = c && c.k === g.k && Number.isFinite(c.t) ? c.t : null;
     if (mine === null && his === null) return;
     // Espera um instante: o outro pode ter clicado antes e a mensagem ainda vir a caminho.
@@ -227,17 +254,23 @@ function referee() {
 
 // ---------- o que os dois fazem com o estado ----------
 function applyGame(s) {
-  const spot = spots[s.spot];
-  if (!spot || !Array.isArray(s.sc)) return;
+  const spot = spots[s.spot], e = s.md === 'e';
+  if (!Array.isArray(s.sc) || (!e && !spot) || (e && s.ph === 'play' && !(Array.isArray(s.balls) && s.balls.length === 2 && s.balls.every(hider.valid)))) return;
   const fresh = round?.k !== s.k || round?.ph !== s.ph;
   g = s;
   if (!fresh) return;
-  if (s.ph === 'play') beginRound(s.k, spot);
+  if (s.ph === 'hide') beginHide(s.k);
+  else if (s.ph === 'play') {
+    const own = e ? s.balls[role] : null, late = e && !!own.auto;
+    beginRound(s.k, e ? null : spot, e ? s.balls[1 - role] : { s: s.spot });
+    if (late) toast(`Não escondeste a bola a tempo. Foi parar ${whereIs(own)}.`, 7000);
+  }
   else if (s.ph === 'end') {
-    round = { ...(round ?? {}), k: s.k, ph: 'end', spot }; $('hint').textContent = '';
+    round = { ...(round ?? {}), k: s.k, ph: 'end', spot }; hint(); ghost.visible = false;
     const n = names(), secs = (s.t / 1000).toFixed(1).replace('.', ',');
     const title = s.win === null ? 'Ronda saltada' : !net ? 'Encontraste!' : s.win === role ? 'Ganhaste a ronda!' : `${n[s.win]} ganhou a ronda`;
-    banner(title, `A bola estava ${spot.where}${s.win === null ? '.' : `. Foram ${secs} segundos.`}`);
+    const at = e ? s.balls?.[1 - role] : { s: s.spot };
+    banner(title, !at ? '' : `A bola ${e ? 'que procuravas ' : ''}estava ${whereIs(at)}${s.win === null ? '.' : `. Foram ${secs} segundos.`}`);
     (s.win === role ? sfx.win : sfx.lose)();
   } else if (s.ph === 'over') {
     round = { k: s.k, ph: 'over' }; banner(); setMode('over'); show('over');
@@ -254,22 +287,72 @@ function resetHouse() {
   for (const m of movers) { m.target = 0; kit.setMover(m, 0); if (m.collider) m.collider.off = false; }
   renderer.shadowMap.needsUpdate = true;
 }
-function beginRound(k, spot) {
+// Onde está uma bola, por palavras.
+function whereIs(a) {
+  if (Number.isInteger(a.s)) return spots[a.s].where;
+  const w = new THREE.Vector3(...a.p); if (a.m >= 0) movers[a.m].g.localToWorld(w);
+  return ROOMS[roomAt(w.x, w.z)]?.em ?? 'na casa';
+}
+function hint(t = '', heat = '') { if ($('hint').textContent !== t) $('hint').textContent = t; $('hint').dataset.heat = heat; }
+function toSpawn() {
+  const s = SPAWN[role]; Object.assign(me, { x: s.x, z: s.z, yaw: s.yaw, pitch: 0, low: false, eye: EYE });
+  hint(); ghost.visible = false;
+  setMode('play'); document.body.classList.remove('paused'); drawScore();
+}
+function beginRound(k, spot, at) {
   round = { k, ph: 'play', spot, t0: now() + COUNT * 1000, found: null, hint: 0, beep: COUNT + 1, got: 0, fake: null };
   resetHouse(); net?.set({ o: opened, j: played });
-  spot.g.add(ball); ball.position.copy(spot.p);
-  const s = SPAWN[role]; Object.assign(me, { x: s.x, z: s.z, yaw: s.yaw, pitch: 0, low: false, eye: EYE });
-  $('hint').textContent = '';
-  setMode('play'); document.body.classList.remove('paused'); drawScore();
+  hider.put(ball, at); toSpawn();
+}
+
+// ---------- esconder ----------
+// Cada um anda na sua cópia da casa: portas abertas e posições só passam a ser comuns na procura.
+function beginHide(k) {
+  round = { k, ph: 'hide', t0: now() + 3000, mine: null, ready: false, cand: null, beep: 6, found: null };
+  resetHouse(); ball.removeFromParent(); net?.set({ h: { k, b: null, ok: false } });
+  toSpawn();
+}
+const hiding = () => round?.ph === 'hide' && !round.ready && now() >= round.t0 && now() < round.t0 + HIDE * 1000;
+function place() {
+  if (!active() || !hiding()) return;
+  const c = hider.candidate();
+  if (!c) return toast('Aí a bola não fica. Aponta para uma superfície onde ela possa pousar.', 2200);
+  const no = hider.check(c); if (no) return toast(no, 2200);
+  round.mine = c.at; hider.put(ball, c.at); toast(); sfx.place();
+  net.set({ h: { k: round.k, b: c.at, ok: false } });
+}
+function ready() {
+  if (!active() || !hiding()) return;
+  if (!round.mine) return toast('Primeiro esconde a bola.', 2000);
+  round.ready = true; net.set({ h: { k: round.k, b: round.mine, ok: true } }); sfx.go();
+}
+function hideFrame(t) {
+  const e = (t - round.t0) / 1000, left = Math.max(0, HIDE - e), other = names()[1 - role], out = !active() && !document.body.classList.contains('paused');
+  $('clock').textContent = clock(Math.ceil(Math.min(HIDE, left)));
+  if (e < 0) banner('Esconde a bola', out ? 'Clica no ecrã para entrares.' : `Tens ${HIDE} segundos.`);
+  else if (round.ready || left <= 0) { banner(round.mine ? 'Bola escondida' : 'Acabou o tempo', `À espera de ${other}…`); hint(); }
+  else {
+    if (out) banner('Clica no ecrã', 'O tempo para esconder já começou.'); else banner();
+    hint(round.mine ? 'Bola escondida. Carrega em Enter se estás pronto, ou muda-a de sítio.' : 'Clique abre os móveis. Botão direito ou F esconde a bola.');
+    const n = Math.ceil(left); if (n <= 5 && n < round.beep) { round.beep = n; sfx.tick(); }
+  }
+}
+// Quente ou frio, pela distância em linha reta.
+const HEAT = [[1.5, 'A escaldar!', 5], [2.8, 'Quente', 4], [4.5, 'Morno', 3], [7, 'Frio', 2], [Infinity, 'Gelado', 1]];
+function heat(e) {
+  if (e < HINT1) return;
+  if (!round.hint) { round.hint = 1; sfx.hint(); }
+  const w = ball.getWorldPosition(new THREE.Vector3()), d = Math.hypot(w.x - me.x, w.z - me.z), h = HEAT.find((x) => d < x[0]);
+  hint(h[1], h[2]);
 }
 function toggle(mv) {
   const v = Math.max(opened.m[mv.id] ?? 0, applied[mv.id] ?? 0) + 1;
-  opened.m[mv.id] = v; net?.set({ o: opened }); setOpen(mv, v); sfx.move();
+  opened.m[mv.id] = v; if (round?.ph !== 'hide') net?.set({ o: opened }); setOpen(mv, v); sfx.move();
 }
 function setOpen(mv, v) { applied[mv.id] = v; mv.target = v % 2; if (mv.collider) mv.collider.off = !!mv.target; if (mv.target) delete locks[mv.id]; }
 function syncDoors() {
   const o = net?.peer?.o;
-  if (!o || !round || o.k !== round.k || typeof o.m !== 'object') return;
+  if (!o || !round || round.ph === 'hide' || o.k !== round.k || typeof o.m !== 'object') return;
   for (const id in o.m) {
     const mv = movers[id], v = o.m[id];
     if (!mv || !Number.isFinite(v) || v <= (applied[id] ?? 0)) continue;
@@ -302,6 +385,7 @@ function trick(i) {
   if (e < TRICK_AT) return toast(`As partidas começam aos ${TRICK_AT} segundos.`, 2000);
   if (net.status !== 'on' || !Array.isArray(p)) return;
   const his = roomAt(p[0], p[1]), what = TRICKS[i];
+  if (what === 'pista' && g.md === 'e') return;
   let a;
   if (what === 'luz') {
     if (!his) return;
@@ -332,11 +416,12 @@ function syncTricks() {
       // Se a abri no mesmo instante em que foi trancada, ganha a tranca.
       if (movers[a].target && roomAt(me.x, me.z) === 'corredor') toggle(movers[a]);
       locks[a] = { by: 1 - role, until: now() + LOCK * 1000 }; toast(`${who} trancou ${movers[a].name}!`); sfx.trick(); }
-    else if (what === 'pista' && Object.hasOwn(ROOMS, a)) round.fake = { room: a, until: 0 };
+    else if (what === 'pista' && g.md !== 'e' && Object.hasOwn(ROOMS, a)) round.fake = { room: a, until: 0 };
   }
 }
 // As pistas: a falsa é igual à verdadeira, e só passado um bocado se sabe quem a mandou.
 function hints(e) {
+  if (g.md === 'e') return heat(e);
   const real = e >= HINT2 ? 2 : e >= HINT1 ? 1 : 0, f = round.fake;
   const say = (room, n) => { $('hint').textContent = n < 2 ? `Pista: a bola está ${ROOMS[room].em}.` : `Pista: está ${ROOMS[room].em}. ${round.spot.hint}`; sfx.hint(); };
   if (f && real && !f.until) { f.until = now() + FAKE * 1000; round.hint = real; say(f.room, real); return; }
@@ -349,6 +434,7 @@ function hints(e) {
 function drawTricks(e) {
   const on = !!net && !!g?.pr && round?.ph === 'play' && e >= 0;
   $('tricks').hidden = !on; if (!on) return;
+  $('trick3').hidden = g.md === 'e';
   const left = tricksLeft(), wait = Math.ceil(TRICK_AT - e);
   $('tricks').classList.toggle('off', left < 1 || wait > 0);
   const s = left < 1 ? 'Partida usada' : wait > 0 ? `Partidas daqui a ${wait} s` : left > 1 ? 'Tens 2 partidas' : 'Tens 1 partida';
@@ -388,15 +474,20 @@ document.addEventListener('mousemove', (e) => {
   else if (drag && dragging) { look(e.clientX - dragging.x, e.clientY - dragging.y, -0.005); dragging.x = e.clientX; dragging.y = e.clientY; dragging.d += 1; }
 });
 canvas.addEventListener('mousedown', (e) => {
-  if (mode !== 'play' || e.button) return;
+  if (mode !== 'play') return;
+  if (e.button === 2) return place();
+  if (e.button) return;
   if (locked()) act(); else if (drag) dragging = { x: e.clientX, y: e.clientY, d: 0 }; else resume();
 });
+addEventListener('contextmenu', (e) => { if (mode === 'play') e.preventDefault(); });
 addEventListener('mouseup', () => { if (dragging && dragging.d < 4) act(); dragging = null; });
 addEventListener('keydown', (e) => {
   if (mode !== 'play' || e.target.tagName === 'INPUT') return;
   if (e.code === 'Escape' && drag) return pause();
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'KeyC', 'KeyE', 'Space'].includes(e.code)) e.preventDefault();
   if (e.code === 'KeyE' && !e.repeat && active()) act();
+  if (e.code === 'KeyF' && !e.repeat) place();
+  if ((e.code === 'Enter' || e.code === 'NumpadEnter') && !e.repeat && round?.ph === 'hide' && active()) { e.preventDefault(); ready(); }
   const n = e.code.match(/^(?:Digit|Numpad)([123])$/)?.[1]; if (n && !e.repeat) trick(n - 1);
   keys.add(e.code);
 });
@@ -407,10 +498,11 @@ const ray = new THREE.Raycaster(); ray.layers.set(PICK); ray.far = REACH;
 const mid = new THREE.Vector2();
 function aim() {
   camera.updateMatrixWorld(); ray.setFromCamera(mid, camera);
-  const h = ray.intersectObjects(ball.parent ? targets : picks, false)[0];
+  const h = ray.intersectObjects(ball.parent && round?.ph !== 'hide' ? targets : picks, false)[0];
   return !h ? null : h.object.userData.ball ? { ball: true } : h.object.userData.mv ? { mv: h.object.userData.mv } : null;
 }
 function act() {
+  if (hiding() && active()) { const a = aim(); if (a?.mv) toggle(a.mv); return; }
   if (!active() || !round || round.ph !== 'play' || now() < round.t0) return;
   const a = aim();
   if (a?.mv) { if (lockLeft(a.mv)) sfx.stuck(); else toggle(a.mv); }
@@ -464,11 +556,12 @@ function frame() {
   if (mode === 'play') {
     walk(dt);
     camera.fov = 72; camera.position.set(me.x, me.eye, me.z); camera.rotation.set(me.pitch, me.yaw, 0); camera.clearViewOffset();
+    if (round?.ph === 'hide') hideFrame(t);
     if (round?.ph === 'play') {
       const e = (t - round.t0) / 1000;
       if (e < 0) {
         const n = Math.ceil(-e); if (n !== round.beep) { round.beep = n; if (n <= 3) sfx.tick(); }
-        banner(n > 3 ? 'Prepara-te' : String(n), locked() || drag ? 'Encontra a bola cor-de-rosa.' : 'Clica no ecrã para entrares.');
+        banner(n > 3 ? 'Prepara-te' : String(n), locked() || drag ? g.md === 'e' ? `Encontra a bola de ${names()[1 - role]}.` : 'Encontra a bola cor-de-rosa.' : 'Clica no ecrã para entrares.');
       } else {
         if (round.beep) { round.beep = 0; banner(); sfx.go(); }
         if (!active() && !document.body.classList.contains('paused')) banner('Clica no ecrã', 'O jogo já começou.'); else if ($('bigtitle').textContent === 'Clica no ecrã') banner();
@@ -478,7 +571,8 @@ function frame() {
     }
     if (t - aimed > 60) {
       aimed = t;
-      const a = active() && round?.ph === 'play' && t >= round.t0 ? aim() : null;
+      const hide = active() && hiding(), a = hide || (active() && round?.ph === 'play' && t >= round.t0) ? aim() : null;
+      const c = hide ? hider.candidate() : null; ghost.visible = !!c && !(round.mine && ball.getWorldPosition(new THREE.Vector3()).distanceTo(c.c) < BALL); if (c) ghost.position.copy(c.c);
       $('cross').classList.toggle('on', !!a);
       drawTricks(round ? (t - round.t0) / 1000 : -1);
       $('prompt').textContent = a?.ball ? 'Apanhar a bola!' : a?.mv && lockLeft(a.mv) ? `Trancada, faltam ${lockLeft(a.mv)} s` : a?.mv ? `${a.mv.verbs[a.mv.target]} ${a.mv.name}` : '';
@@ -495,7 +589,7 @@ function frame() {
 
   // O outro jogador, com movimento suavizado
   avatars.forEach((a, i) => {
-    const p = net?.peer?.p, on = mode === 'play' && i !== role && net?.status === 'on' && Array.isArray(p) && p.every(Number.isFinite);
+    const p = net?.peer?.p, on = mode === 'play' && i !== role && round?.ph !== 'hide' && net?.status === 'on' && Array.isArray(p) && p.every(Number.isFinite);
     if (on && !a.g.visible) a.g.position.set(p[0], 0, p[1]);
     a.g.visible = on; if (!on) return;
     const k = Math.min(1, dt * 12), dx = p[0] - a.g.position.x, dz = p[1] - a.g.position.z;
@@ -514,8 +608,10 @@ setInterval(referee, 100); // fora do ciclo de desenho, para funcionar com o sep
 $('name').value = store.get('name') ?? '';
 $('sens').value = sens;
 $('sens').oninput = () => { sens = +$('sens').value; store.set('sens', sens); };
-$('trickson').checked = store.get('partidas') !== '0';
-$('trickson').onchange = () => { store.set('partidas', $('trickson').checked ? '1' : '0'); net?.set({ pr: $('trickson').checked }); refreshTricks(); };
+$('trickson').checked = store.get('partidas2') === '1';
+$(store.get('modo') === 'c' ? 'mode-c' : 'mode-e').checked = true;
+for (const m of ['c', 'e']) $('mode-' + m).onchange = () => { store.set('modo', modeOn()); net?.set({ md: modeOn() }); refreshTricks(); };
+$('trickson').onchange = () => { store.set('partidas2', $('trickson').checked ? '1' : '0'); net?.set({ pr: $('trickson').checked }); refreshTricks(); };
 $('create').onclick =() => connect(true, newCode());
 // O campo aceita o código ou o link inteiro.
 const readCode = (v) => (v.match(/#sala-([a-z0-9]{5})\b/i) ?? v.match(/^\s*([a-z0-9]{5})\s*$/i))?.[1].toLowerCase();
@@ -531,7 +627,7 @@ $('solo').onclick = () => { role = 0; net = null; g = null; newGame(); lock(); }
 $('start').onclick = () => { newGame(); lock(); };
 $('again').onclick = () => { if (role === 0) { if (net.status === 'on') { newGame(); lock(); } } else { net.set({ rq: g.k }); $('again').disabled = true; $('again').textContent = 'À espera…'; lock(); } };
 $('resume').onclick = resume;
-$('skip').onclick = () => { if (g?.ph === 'play') endRound(null, 0); resume(); };
+$('skip').onclick = () => { if (g?.ph === 'play' || g?.ph === 'hide') endRound(null, 0); resume(); };
 document.querySelectorAll('.leave').forEach((b) => (b.onclick = leave));
 $('copy').onclick = async () => {
   const url = location.href.split('#')[0] + '#sala-' + net.code;
@@ -556,4 +652,4 @@ else if (invited) { // convidado: falta só dizer o nome
 }
 $('load').remove();
 frame();
-window.jogo = { spots, movers, colliders, picks, kit, me, scene, camera, ball, free, get round() { return round; }, get g() { return g; }, get net() { return net; }, get mode() { return mode; }, act, aim, get locks() { return locks; }, get dark() { return dark; }, THREE, renderer, setDrag: (v) => (drag = v) };
+window.jogo = { spots, movers, colliders, picks, kit, me, scene, camera, ball, free, get round() { return round; }, get g() { return g; }, get net() { return net; }, get mode() { return mode; }, act, aim, hider, place, ghost, get locks() { return locks; }, get dark() { return dark; }, THREE, renderer, setDrag: (v) => (drag = v) };
